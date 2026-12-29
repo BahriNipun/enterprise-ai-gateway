@@ -1,8 +1,7 @@
 # Enterprise AI Gateway
 
-Local OpenAI-compatible API gateway using LiteLLM Proxy, Azure OpenAI, virtual
-keys, and PostgreSQL. This repository does not provision or deploy Azure
-resources; use an existing Azure OpenAI resource and deployment.
+Local OpenAI-compatible API gateway using LiteLLM Proxy, self-hosted Qwen, optional
+Azure OpenAI, virtual keys, and PostgreSQL.
 
 ## Architecture
 
@@ -13,7 +12,7 @@ resources; use an existing Azure OpenAI resource and deployment.
 <details>
 <summary>Phase 4 proposal — workload routing, retries, fallback and Redis</summary>
 
-The checked-in configuration uses a single `azure-chat` route. This design
+The gateway supports `qwen` and `azure-chat`. This design
 extends the flow between input and output checks. Personalized requests
 bypass Redis. Only explicitly opted-in public FAQ requests can use it.
 
@@ -27,7 +26,7 @@ bypass Redis. Only explicitly opted-in public FAQ requests can use it.
 
 - Docker Engine/Desktop with the Compose v2 plugin
 - Python 3.10+ for the smoke-test helper
-- An Azure OpenAI endpoint, API key, API version, and deployed model
+- A reachable Qwen server for local inference or an Azure OpenAI deployment
 
 ## Configure
 
@@ -37,7 +36,7 @@ From the repository root, copy the template and edit `.env`:
 Copy-Item .env.example .env
 ```
 
-Replace every placeholder in `.env`. Generate a unique gateway administrator
+Generate a unique gateway administrator
 key and PostgreSQL password locally; these commands print random values (do not
 commit them):
 
@@ -48,7 +47,27 @@ python -c "import secrets; print(secrets.token_urlsafe(24))"
 
 Set the generated values as `LITELLM_MASTER_KEY` and `POSTGRES_PASSWORD`.
 Use the URL-safe password as shown (letters, digits, `_`, `-`) so the
-PostgreSQL connection URL remains valid. Set:
+PostgreSQL connection URL remains valid.
+
+### Self-hosted Qwen
+
+The template selects `LITELLM_CONFIG=qwen.yaml`. Leave Azure variables unset
+for this mode. With the sibling inference project running, keep this command
+open in a separate PowerShell terminal on the Docker Desktop host.
+
+```powershell
+kubectl --kubeconfig "$HOME/.kube/inference-kind.yaml" --context kind-inference -n inference port-forward --address 127.0.0.1 service/llm 8080:8080
+```
+
+Compose uses `QWEN_API_BASE=http://host.docker.internal:8080/v1`. For a gateway
+running inside the same Kubernetes cluster use `http://llm.inference.svc.cluster.local:8080/v1`.
+LiteLLM sends model `qwen` through its OpenAI adapter. The local server ignores
+the dummy `QWEN_API_KEY=local`. Keep prompts and replies within 4096 tokens combined.
+
+### Optional Azure OpenAI
+
+Set `LITELLM_CONFIG=config.yaml` to enable both routes. Existing environments
+without this variable retain both routes. Configure the following Azure values.
 
 - `AZURE_API_BASE` to your Azure OpenAI resource endpoint, e.g.
   `https://your-resource.openai.azure.com`
@@ -86,8 +105,8 @@ docker compose logs -f litellm
 ## Create and use a virtual key
 
 Use the administrator key from `.env` to create a client key restricted to
-the `azure-chat` model alias. The example applies a $5 spend budget plus
-per-minute request and token limits:
+the `qwen` model alias. Use `azure-chat` instead for Azure. Local Qwen has no configured price, so rely on the
+per-minute request and token limits.
 
 ```powershell
 $admin = (Get-Content .env | Where-Object { $_ -like 'LITELLM_MASTER_KEY=*' }) -replace '^LITELLM_MASTER_KEY=', ''
@@ -95,14 +114,14 @@ curl.exe --fail-with-body --silent --show-error `
   -X POST http://127.0.0.1:4000/key/generate `
   -H "Authorization: Bearer $admin" `
   -H "Content-Type: application/json" `
-  -d '{"models":["azure-chat"],"max_budget":5,"rpm_limit":60,"tpm_limit":10000}'
+  -d '{"models":["qwen"],"max_budget":5,"rpm_limit":60,"tpm_limit":10000}'
 ```
 
 The response contains the newly generated virtual key. Store it securely: it is
 a client credential and should not be committed or pasted into logs. The
 administrator key is for management only; use the generated virtual key for
 gateway calls. For example, set it for the current PowerShell session and send
-a chat completion (this makes an Azure OpenAI request and may incur charges):
+a chat completion to Qwen.
 
 ```powershell
 $env:LITELLM_VIRTUAL_KEY = '<generated-key>'
@@ -110,7 +129,7 @@ curl.exe --fail-with-body --silent --show-error `
   -X POST http://127.0.0.1:4000/v1/chat/completions `
   -H "Authorization: Bearer $env:LITELLM_VIRTUAL_KEY" `
   -H "Content-Type: application/json" `
-  -d '{"model":"azure-chat","messages":[{"role":"user","content":"Reply with OK"}]}'
+  -d '{"model":"qwen","max_tokens":128,"messages":[{"role":"user","content":"Reply with OK"}]}'
 ```
 
 The LiteLLM admin API also supports virtual-key inspection and revocation
@@ -133,8 +152,8 @@ $env:LITELLM_VIRTUAL_KEY = '<generated-key>'
 python scripts/smoke-test.py
 ```
 
-To confirm live Azure routing, use the chat-completion example above; it sends
-a billable upstream request. Additional direct probes:
+To confirm live routing, use the chat-completion example above. It sends
+a request to the selected model. Azure requests may incur charges. Additional direct probes:
 
 ```powershell
 curl.exe --fail-with-body http://127.0.0.1:4000/health/readiness
@@ -270,3 +289,35 @@ Run the callback tests against the built image in PowerShell with
   secrets at runtime. The build context excludes `.env`.
 - The LiteLLM base image is pinned to `1.113.7`; PostgreSQL is pinned to
   `16.4-alpine`. Review and deliberately update these tags during maintenance.
+
+## Azure DevOps CI
+
+Create a YAML pipeline from [pipelines/gateway-images.yml](pipelines/gateway-images.yml).
+The [dev variables](environments/dev/variables.yml) follow the inference pipeline.
+Authorize the pipeline to use the Azure DevOps environment `dev` and the
+`sc-dev` service connection with push access to
+`acrnipunailabsdev.azurecr.io/gateway/litellm`. Configure `GITOPS_GITHUB_TOKEN`
+as a secret pipeline variable with Contents and Pull requests write access
+to `BahriNipun/ai-platform-infrastructure`. The initial clone assumes public read access.
+
+Pull requests targeting main run the first three stages. Changes to the
+gateway, tests or CI files on main also run publication and promotion.
+
+1. **Validate** checks Compose and runs the unit and configuration tests in the LiteLLM base image.
+2. **Build** exports the gateway image archive and its Docker image ID.
+3. **Verify** blocks High and Critical Trivy findings, then starts the candidate
+   with disposable PostgreSQL on an internal Docker network. It checks readiness,
+   authentication and Qwen registration without sending an inference request.
+4. **Publish** checks the archive and ID checksums before pushing the same image
+   tagged with the commit and build ID. The `dev-image-digests` artifact records
+   the source commit and ACR manifest digest in `images.env`.
+5. **Promote** verifies the commit, repository and digest, renders the gateway
+   with Kustomize and proposes a PR against the platform main branch.
+   The Deployment uses `gateway/litellm@sha256:…`. Merging remains a review decision.
+
+The first PR adds a separate LiteLLM Service and Deployment under
+`gitops/applications/gateway`, preserving the acceptance probe. It starts at
+zero replicas. Before enabling replicas, provision the `litellm-runtime`
+Secret in namespace `gateway` with `LITELLM_MASTER_KEY` and `DATABASE_URL`,
+allow database traffic in the platform network policy and verify runtime
+permissions. Subsequent promotions preserve platform settings including replica count.

@@ -1,4 +1,9 @@
 model_list:
+  - model_name: qwen
+    litellm_params:
+      model: openai/qwen
+      api_base: os.environ/QWEN_API_BASE
+      api_key: os.environ/QWEN_API_KEY
   - model_name: azure-chat
     litellm_params:
       # Set AZURE_OPENAI_MODEL to the Azure LiteLLM model identifier, e.g.
