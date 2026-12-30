@@ -1,4 +1,4 @@
-FROM ghcr.io/berriai/litellm:1.113.7
+FROM ghcr.io/berriai/litellm:1.116.0
 
 WORKDIR /app
 COPY src/ /app/src/

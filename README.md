@@ -287,7 +287,7 @@ Run the callback tests against the built image in PowerShell with
   the Python hooks in `src/` and the proxy configuration. Run
   `docker compose up -d --build litellm` after editing either. Compose injects
   secrets at runtime. The build context excludes `.env`.
-- The LiteLLM base image is pinned to `1.113.7`; PostgreSQL is pinned to
+- The LiteLLM base image is pinned to `1.116.0`; PostgreSQL is pinned to
   `16.4-alpine`. Review and deliberately update these tags during maintenance.
 
 ## Azure DevOps CI
