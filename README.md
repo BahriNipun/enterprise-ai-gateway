@@ -317,12 +317,10 @@ gateway, tests or CI files on main also run publication and promotion.
 
 The first PR adds a separate LiteLLM Service and Deployment under
 `gitops/applications/gateway`, preserving the acceptance probe. It starts at
-zero replicas. Before enabling replicas, provision the `litellm-runtime`
-Secret in namespace `gateway` with `LITELLM_MASTER_KEY` and `DATABASE_URL`
-and verify runtime permissions. The platform Terraform project owns the
-private PostgreSQL server, database and gateway Key Vault secret
-`litellm-database-url`. Map that secret to `DATABASE_URL` using the platform
-secret delivery mechanism after configuring the database login. The gateway
-PR does not provision PostgreSQL or copy secrets. See the
+zero replicas. The infrastructure apply enables the Key Vault CSI provider,
+initializes PostgreSQL and ensures a gateway master key exists. Merge the
+generated SecretProviderClass PR before enabling replicas. The first LiteLLM
+pod mounts the vault and triggers synchronization of `litellm-runtime` with
+`LITELLM_MASTER_KEY` and `DATABASE_URL`. See the
 [platform database guide](https://github.com/BahriNipun/ai-platform-infrastructure/blob/main/docs/postgresql.md).
 Docker Compose continues to use its local PostgreSQL container. Subsequent promotions preserve platform settings including replica count.

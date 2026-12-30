@@ -29,16 +29,30 @@ spec:
         runAsNonRoot: true
         runAsUser: 65532
         seccompProfile: {type: RuntimeDefault}
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+        - name: vault
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: litellm-runtime
       containers:
         - name: litellm
           image: GATEWAY_IMAGE
           args: ["--config", "/app/qwen.yaml", "--port", "4000"]
           securityContext:
+            readOnlyRootFilesystem: true
             allowPrivilegeEscalation: false
             capabilities: {drop: ["ALL"]}
           resources:
             requests: {cpu: 100m, memory: 512Mi}
             limits: {cpu: "1", memory: 1Gi}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: vault, mountPath: /mnt/secrets-store, readOnly: true}
           envFrom:
             - secretRef: {name: litellm-runtime}
           env:

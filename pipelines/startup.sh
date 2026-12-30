@@ -14,7 +14,7 @@ key="sk-$(openssl rand -hex 24)"
 docker run -d --name gateway-test-db --network "$network" \
   -e POSTGRES_PASSWORD="$password" postgres:16.4-alpine
 timeout 60 bash -c 'until docker exec gateway-test-db pg_isready -h 127.0.0.1 -U postgres; do sleep 2; done'
-docker run -d --name gateway-test-api --network "$network" \
+docker run -d --read-only --tmpfs /tmp:rw,mode=1777,size=256m --name gateway-test-api --network "$network" \
   -e DATABASE_URL="postgresql://postgres:$password@gateway-test-db:5432/postgres" \
   -e LITELLM_MASTER_KEY="$key" -e LITELLM_LOCAL_MODEL_COST_MAP=True \
   -e QWEN_API_BASE=http://llm.inference.svc.cluster.local:8080/v1 -e QWEN_API_KEY=local \
