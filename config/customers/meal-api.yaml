@@ -2,6 +2,10 @@ customer:
   name: meal-api
   environment: dev
   enabled: true
+  authentication:
+    type: entra-workload-identity
+    tenantId: "40bf7642-4a94-438c-bbc1-4e4feeaeda86"
+    clientId: "458d65ce-522d-4ad5-8cea-f8dbb2ed1926"
   models: [qwen]
   limits:
     rpm: 60

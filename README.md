@@ -375,3 +375,27 @@ pod mounts the vault and triggers synchronization of `litellm-runtime` with
 `LITELLM_MASTER_KEY` and `DATABASE_URL`. See the
 [platform database guide](https://github.com/BahriNipun/ai-platform-infrastructure/blob/main/docs/postgresql.md).
 Docker Compose continues to use its local PostgreSQL container. Subsequent promotions preserve platform settings including replica count.
+
+## Entra workload authentication for dev
+
+The optional auth-proxy sidecar shares the LiteLLM image digest. It serves only
+non-streaming POST /v1/chat/completions and GET /health/live. It validates
+Entra v2 application tokens using the tenant signing keys, audience and app-only
+idtyp claim. It maps (tid, azp) to the onboarded customer, rejects unauthorized
+models and builds a new request to LiteLLM on loopback. Keep the existing
+onboarding tunnel to the pod on 4000 for administration.
+
+Onboarding publishes enabled mappings to litellm-workload-identities after key
+reconciliation. Disable a customer through enabled=false before removing it so
+LiteLLM blocks the old key. Mapping changes propagate on CSI refresh. Keep
+identity assignments unique and account for the refresh delay before reassigning
+a client. The initial CSI provider mounts the Meal API key only. Add each new
+customer key to the platform provider before granting that workload access.
+
+Run the customer and gateway suites from the repository root with the gateway
+dependencies installed. Tests use synthetic credentials.
+
+```powershell
+python -m unittest discover -s pipelines/customers -v
+python -m unittest discover -s tests -v
+```

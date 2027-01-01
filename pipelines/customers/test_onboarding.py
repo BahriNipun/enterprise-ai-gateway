@@ -144,6 +144,38 @@ class CustomerTests(unittest.TestCase):
                 with self.assertRaises(OnboardingError):
                     load_customers(path.parent)
 
+    def test_identity_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = yaml.safe_load(Path("config/customers/meal-api.yaml").read_text())
+            (root / "meal-api.yaml").write_text(yaml.safe_dump(data))
+            data["customer"].update(name="other", secretName="litellm-other-key")
+            other = root / "other.yaml"
+            other.write_text(yaml.safe_dump(data))
+            with self.assertRaises(OnboardingError):
+                load_customers(root)
+            data["customer"]["authentication"]["tenantId"] = "invalid"
+            other.write_text(yaml.safe_dump(data))
+            with self.assertRaises(OnboardingError):
+                load_customers(root)
+
+    def test_identity_registry(self):
+        customers = load_customers()
+        with patch.object(Vault, "command", return_value="[]") as command:
+            vault = Vault("test")
+            vault.publish_identities(customers)
+            args = command.call_args.args
+            value = args[args.index("--value") + 1]
+            record, = json.loads(value)
+            self.assertEqual(set(record), {"name", "tenant", "client", "models"})
+            self.assertEqual(record["name"], "meal-api")
+            vault.names.add("litellm-workload-identities")
+            command.reset_mock()
+            command.return_value = json.dumps({"attributes": {"enabled": True},
+                "tags": {"owner": "gateway-onboarding"}, "value": value})
+            vault.publish_identities(customers)
+            command.assert_called_once_with("show", "--name", "litellm-workload-identities")
+
     def test_pipeline_separation(self):
         pipeline = yaml.safe_load(Path("pipelines/customer-onboarding.yml").read_text())
         images = yaml.safe_load(Path("pipelines/gateway-images.yml").read_text())
@@ -199,6 +231,7 @@ class AdapterTests(unittest.TestCase):
         pods = [{"metadata": {"name": name}, "spec": {"containers": [{"name": "litellm", "image": ref}]},
                  "status": {"containerStatuses": [{"name": "litellm", "ready": ready}]}}
                 for name, ready, ref in [("wrong", True, "other"), ("starting", False, image), ("live", True, image)]]
+        pods[-1]["spec"]["containers"].insert(0, {"name": "auth-proxy", "image": image})
         with patch("subprocess.check_output", return_value=json.dumps({"items": pods})):
             self.assertEqual(select_pod("dev"), "live")
             with self.assertRaises(OnboardingError):

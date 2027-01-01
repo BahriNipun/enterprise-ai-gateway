@@ -35,6 +35,21 @@ class Vault:
             raise OnboardingError("Refusing to adopt a secret owned outside gateway onboarding")
         return item["value"]
 
+    def publish_identities(self, customers):
+        name = "litellm-workload-identities"
+        records = [{"name": c.name, "tenant": c.identity[0], "client": c.identity[1],
+                    "models": list(c.models)} for c in customers if c.enabled and c.identity]
+        value = json.dumps(records, sort_keys=True, separators=(",", ":"))
+        if name in self.names:
+            old = json.loads(self.command("show", "--name", name))
+            if (not old["attributes"]["enabled"] or
+                    (old.get("tags") or {}).get("owner") != "gateway-onboarding"):
+                raise OnboardingError("Identity registry disabled or managed externally")
+            if old["value"] == value:
+                return
+        self.command("set", "--name", name, "--value", value,
+                     "--tags", "owner=gateway-onboarding", "--query", "id")
+
     def create(self, name):
         # The onboarding stage's exclusive lock serializes list/create across runs.
         with tempfile.TemporaryDirectory() as temp:
@@ -87,10 +102,12 @@ def select_pod(registry):
         if pod["metadata"].get("deletionTimestamp"):
             continue
         containers = pod["spec"]["containers"]
-        if len(containers) != 1 or containers[0]["name"] != "litellm":
+        by_name = {c["name"]: c["image"] for c in containers}
+        if (set(by_name) not in ({"litellm"}, {"litellm", "auth-proxy"}) or
+                len(set(by_name.values())) != 1 or len(by_name) != len(containers)):
             continue
         expected = re.escape(registry) + r"\.azurecr\.io/gateway/litellm@sha256:[0-9a-f]{64}"
-        if (re.fullmatch(expected, containers[0]["image"]) and
+        if (re.fullmatch(expected, by_name["litellm"]) and
                 any(c["name"] == "litellm" and c["ready"] for c in pod["status"].get("containerStatuses", []))):
             return pod["metadata"]["name"]
     raise OnboardingError("No ready, digest-pinned LiteLLM pod in gateway. Check the Flux rollout.")
@@ -130,6 +147,7 @@ def main():
         for customer in sorted(customers, key=lambda c: c.enabled):
             print(f"Reconciling {customer.alias}", flush=True)
             print(f"{customer.alias}: {reconcile(customer, vault, gateway)}")
+    vault.publish_identities(customers)
 
 
 if __name__ == "__main__":

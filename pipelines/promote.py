@@ -30,15 +30,19 @@ def promote(release, app, registry, commit):
             rf"(?m)^( +image: ){re.escape(repo)}@sha256:[0-9a-f]{{64}}$",
             lambda m: m[1] + ref, manifest.read_text()
         )
-        if count != 1:
-            raise ValueError("Expected one pinned LiteLLM image")
+        deployment, = [d for d in yaml.safe_load_all(text) if d and d["kind"] == "Deployment"
+                       and d["metadata"]["name"] == "litellm"]
+        names = [c["name"] for c in deployment["spec"]["template"]["spec"]["containers"]]
+        if sorted(names) not in (["litellm"], ["auth-proxy", "litellm"]) or count != len(names):
+            raise ValueError("Expected pinned gateway images")
         manifest.write_text(text)
 
     rendered = subprocess.check_output(["kubectl", "kustomize", str(app)])
     deployment, = [d for d in yaml.safe_load_all(rendered)
                    if d["kind"] == "Deployment" and d["metadata"]["name"] == "litellm"]
     containers = deployment["spec"]["template"]["spec"]["containers"]
-    if [c["image"] for c in containers if c["name"] == "litellm"] != [ref]:
+    if (sorted(c["name"] for c in containers) not in (["litellm"], ["auth-proxy", "litellm"])
+            or any(c["image"] != ref for c in containers)):
         raise ValueError("Rendered gateway digest does not match release")
 
 

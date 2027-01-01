@@ -4,6 +4,8 @@ import hashlib
 from pathlib import Path
 import re
 
+from uuid import UUID
+
 import yaml
 
 
@@ -26,6 +28,7 @@ class Customer:
     models: tuple[str, ...]
     rpm: int
     tpm: int
+    identity: tuple[str, str] | None = None
 
     @property
     def alias(self):
@@ -51,7 +54,7 @@ def load_customers(directory=Path("config/customers")):
             c = doc["customer"]
             limits = c["limits"]
             if (set(doc) != {"customer"} or
-                    set(c) != {"name", "environment", "enabled", "models", "limits", "secretName"} or
+                    set(c) - {"authentication"} != {"name", "environment", "enabled", "models", "limits", "secretName"} or
                     set(limits) != {"rpm", "tpm"} or c["environment"] != "dev" or
                     not re.fullmatch(r"[a-z][a-z0-9-]{0,48}[a-z0-9]", c["name"]) or
                     path.stem != c["name"] or c["name"] == "master" or
@@ -60,7 +63,17 @@ def load_customers(directory=Path("config/customers")):
                     not set(c["models"]) <= {"qwen"} or
                     any(type(v) is not int or not 1 <= v <= 2147483647 for v in limits.values())):
                 raise ValueError()
-            customer = Customer(c["name"], c["enabled"], tuple(c["models"]), limits["rpm"], limits["tpm"])
+            identity = None
+            if "authentication" in c:
+                auth = c["authentication"]
+                if (set(auth) != {"type", "tenantId", "clientId"} or
+                        auth["type"] != "entra-workload-identity"):
+                    raise ValueError()
+                identity = (auth["tenantId"], auth["clientId"])
+                if (any(not isinstance(v, str) or str(UUID(v)) != v or not UUID(v).int for v in identity)
+                        or any(existing.identity == identity for existing in customers)):
+                    raise ValueError()
+            customer = Customer(c["name"], c["enabled"], tuple(c["models"]), limits["rpm"], limits["tpm"], identity)
             if customer.secret != c["secretName"]:
                 raise ValueError()
             customers.append(customer)
