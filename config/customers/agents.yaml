@@ -1,0 +1,9 @@
+customer:
+  name: agents
+  environment: dev
+  enabled: false
+  models: [qwen]
+  limits:
+    rpm: 30
+    tpm: 5000
+  secretName: litellm-agents-key
