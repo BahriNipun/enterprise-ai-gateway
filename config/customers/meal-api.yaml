@@ -1,0 +1,9 @@
+customer:
+  name: meal-api
+  environment: dev
+  enabled: true
+  models: [qwen]
+  limits:
+    rpm: 60
+    tpm: 10000
+  secretName: litellm-meal-api-key

@@ -13,10 +13,19 @@ trigger:
       - .env.example
       - docker-compose.yml
       - scripts/smoke-test.py
+    exclude:
+      - config/customers/**
+      - pipelines/customer-onboarding.yml
+      - pipelines/customers/**
 
 pr:
   branches:
     include: [main]
+  paths:
+    exclude:
+      - config/customers/**
+      - pipelines/customer-onboarding.yml
+      - pipelines/customers/**
 
 variables:
   - template: ../environments/dev/variables.yml

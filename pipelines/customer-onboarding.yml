@@ -1,0 +1,87 @@
+trigger:
+  batch: true
+  branches:
+    include: [main]
+  paths:
+    include:
+      - config/customers/**
+      - pipelines/customer-onboarding.yml
+      - pipelines/customers/**
+      - environments/dev/variables.yml
+
+pr:
+  branches:
+    include: [main]
+  paths:
+    include:
+      - config/customers/**
+      - pipelines/customer-onboarding.yml
+      - pipelines/customers/**
+      - environments/dev/variables.yml
+
+variables:
+  - template: ../environments/dev/variables.yml
+  - name: gatewayVault
+    value: kv-gateway-3792e01f44
+
+pool:
+  vmImage: ubuntu-24.04
+
+stages:
+  - stage: Validate
+    jobs:
+      - job: CustomerTests
+        steps:
+          - bash: |
+              set -euo pipefail
+              python3 -m venv "$AGENT_TEMPDIRECTORY/customers"
+              py="$AGENT_TEMPDIRECTORY/customers/bin/python"
+              "$py" -m pip install -q PyYAML==6.0.3
+              "$py" -m pipelines.customers.onboard
+              "$py" -m unittest discover -s pipelines/customers -v
+            displayName: Validate customer declarations and test reconciliation offline
+
+  - stage: Onboard
+    lockBehavior: sequential
+    dependsOn: Validate
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'), ne(variables['Build.Reason'], 'PullRequest'))
+    jobs:
+      - deployment: ReconcileDev
+        environment: ${{ variables.environmentName }}
+        timeoutInMinutes: 15
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - download: none
+                - checkout: self
+                  persistCredentials: false
+                - bash: |
+                    set -euo pipefail
+                    python3 -m venv "$AGENT_TEMPDIRECTORY/customers"
+                    "$AGENT_TEMPDIRECTORY/customers/bin/python" -m pip install -q PyYAML==6.0.3
+                  displayName: Prepare onboarding runtime
+                - task: AzureCLI@2
+                  displayName: Reconcile LiteLLM customer keys in the dev gateway vault
+                  inputs:
+                    azureSubscription: ${{ variables.serviceConnection }}
+                    visibleAzLogin: false
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      set -euo pipefail
+                      umask 077
+                      export KUBECONFIG="$(mktemp)"
+                      trap 'rm -f "$KUBECONFIG"' EXIT
+                      az aks get-credentials -g rg-ai-labs-dev -n aks-ai-labs-dev --file "$KUBECONFIG" --overwrite-existing
+                      if ! command -v kubelogin >/dev/null; then
+                        tools=$(mktemp -d)
+                        az aks install-cli --install-location "$tools/kubectl" --kubelogin-install-location "$tools/kubelogin"
+                        export PATH="$tools:$PATH"
+                      fi
+                      kubelogin convert-kubeconfig -l azurecli
+                      "$AGENT_TEMPDIRECTORY/customers/bin/python" -m pipelines.customers.onboard \
+                        --apply --vault "$GATEWAY_VAULT" --registry "$REGISTRY"
+                  env:
+                    GATEWAY_VAULT: $(gatewayVault)
+                    REGISTRY: $(registry)

@@ -290,6 +290,57 @@ Run the callback tests against the built image in PowerShell with
 - The LiteLLM base image is pinned to `1.116.0`; PostgreSQL is pinned to
   `16.4-alpine`. Review and deliberately update these tags during maintenance.
 
+## Customer onboarding in dev
+
+Use [customer-onboarding.yml](pipelines/customer-onboarding.yml) with the running
+dev gateway. This pipeline does not build an image or deploy workloads.
+
+1. Merge the platform `gateway-onboarding` Role and binding and wait for Flux.
+   The `sc-dev` connection needs AKS user credentials, gateway pod discovery and
+   port-forward access. It needs list, get and set access for secrets in the
+   gateway Key Vault. Check the pipeline's `gatewayVault` against the dev
+   `litellm-runtime` SecretProviderClass after a platform rebuild.
+2. Create one Azure DevOps pipeline from this repository using **Existing Azure
+   Pipelines YAML file** and `/pipelines/customer-onboarding.yml`. Authorize the
+   `dev` environment and `sc-dev` connection only for the trusted pipeline.
+   Enforce branch control for `refs/heads/main` on those resources. Run from
+   main once for existing customers. The gateway must already be running.
+3. For each new application, copy [meal-api.yaml](config/customers/meal-api.yaml).
+   Use a unique lowercase application name as the filename stem. Keep the
+   secret name in the form `litellm-<name>-key`. The LiteLLM alias is
+   `<name>-dev`. Only `qwen` is deployed in dev. Limits are per minute.
+4. PR validation is offline. Merging policy changes to main automatically
+   reconciles the complete customer directory. The deployment stage serializes
+   runs. Avoid a second writer or retrying old revisions over a newer policy.
+
+The first run stores a random credential in the gateway vault and registers that
+same value via LiteLLM over a temporary loopback tunnel. Later runs match the key
+fingerprint and alias, update changed limits, routes or models, and check
+`/v1/models` with the customer key. This check does not generate a completion.
+The only allowed operations are model discovery and chat completions.
+
+For Meal API, retrieve **litellm-meal-api-key** from the gateway vault using a
+secret-scoped read grant after onboarding succeeds. Never distribute the gateway
+master key or save customer key values in Git, pipeline variables or logs.
+The pipeline does not grant developers vault access or configure the Meal API.
+
+Set `enabled: false` and merge to block a customer. The vault value is retained.
+Removing YAML has no revocation effect. An enabled declaration will unblock a
+blocked key and recreate a missing registration from its vault secret. For
+emergency suspension also change the declaration before the next run.
+
+If a run fails after a vault write, rerun the latest main revision. An alias
+with no matching vault value, a disabled secret or a missing secret ownership
+tag stops reconciliation. Inspect metadata and restore the original secret
+instead of generating a replacement blindly. Earlier successful changes persist.
+
+With PyYAML installed, run the offline checks from the repository root.
+
+```powershell
+python -m pipelines.customers.onboard
+python -m unittest discover -s pipelines/customers -v
+```
+
 ## Azure DevOps CI
 
 Create a YAML pipeline from [pipelines/gateway-images.yml](pipelines/gateway-images.yml).
