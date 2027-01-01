@@ -8,8 +8,54 @@ import re
 import secrets
 import subprocess
 import tempfile
+from uuid import UUID
+
+import yaml
 
 from pipelines.customers.reconcile import OnboardingError, load_customers, reconcile
+
+
+def azure_metadata(*args):
+    try:
+        result = json.loads(subprocess.check_output(
+            ["az", *args, "--only-show-errors", "-o", "json"], stderr=subprocess.PIPE, timeout=30))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        raise OnboardingError(f"Azure {args[0]} lookup failed. Check sc-dev access and resource names.") from None
+    if not isinstance(result, dict):
+        raise OnboardingError("Unexpected Azure metadata")
+    return result
+
+
+def resolve_identities(customers):
+    """Resolve all enabled workload bindings before making any changes."""
+    scope = yaml.safe_load(Path("environments/dev/variables.yml").read_text(encoding="utf-8"))["variables"]
+    tenant = scope["identityTenantId"]
+    subscription = scope["identitySubscriptionId"]
+    group = scope["identityResourceGroup"]
+    account = azure_metadata("account", "show")
+    if account.get("tenantId") != tenant or account.get("id") != subscription:
+        raise OnboardingError("Azure account does not match the dev tenant and subscription")
+    records = []
+    seen = set()
+    for customer in customers:
+        name = customer.managed_identity_name
+        if not customer.enabled or not name:
+            continue
+        item = azure_metadata("identity", "show", "--subscription", subscription,
+                              "--resource-group", group, "--name", name)
+        expected = (f"/subscriptions/{subscription}/resourceGroups/{group}/providers/"
+                    f"Microsoft.ManagedIdentity/userAssignedIdentities/{name}")
+        if item.get("tenantId") != tenant or str(item.get("id")).lower() != expected.lower():
+            raise OnboardingError(f"Unexpected tenant or managed identity resource for {customer.name}")
+        client = item.get("clientId")
+        if (not isinstance(client, str) or not re.fullmatch(
+                r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", client)
+                or not UUID(client).int or client.lower() in seen):
+            raise OnboardingError(f"Missing, invalid or duplicate client ID for {customer.name}")
+        seen.add(client.lower())
+        records.append({"name": customer.name, "tenant": tenant, "client": client.lower(),
+                        "models": list(customer.models)})
+    return records
 
 
 class Vault:
@@ -35,10 +81,8 @@ class Vault:
             raise OnboardingError("Refusing to adopt a secret owned outside gateway onboarding")
         return item["value"]
 
-    def publish_identities(self, customers):
+    def publish_identities(self, records):
         name = "litellm-workload-identities"
-        records = [{"name": c.name, "tenant": c.identity[0], "client": c.identity[1],
-                    "models": list(c.models)} for c in customers if c.enabled and c.identity]
         value = json.dumps(records, sort_keys=True, separators=(",", ":"))
         if name in self.names:
             old = json.loads(self.command("show", "--name", name))
@@ -138,6 +182,7 @@ def main():
         return
     if not args.registry or not re.fullmatch(r"kv-gateway-[a-f0-9]{10}", args.vault or ""):
         raise OnboardingError("Expected dev registry and gateway vault")
+    records = resolve_identities(customers)
     vault = Vault(args.vault)
     master = vault.read("litellm-master-key")
     if not master:
@@ -147,7 +192,7 @@ def main():
         for customer in sorted(customers, key=lambda c: c.enabled):
             print(f"Reconciling {customer.alias}", flush=True)
             print(f"{customer.alias}: {reconcile(customer, vault, gateway)}")
-    vault.publish_identities(customers)
+    vault.publish_identities(records)
 
 
 if __name__ == "__main__":

@@ -4,8 +4,6 @@ import hashlib
 from pathlib import Path
 import re
 
-from uuid import UUID
-
 import yaml
 
 
@@ -28,7 +26,7 @@ class Customer:
     models: tuple[str, ...]
     rpm: int
     tpm: int
-    identity: tuple[str, str] | None = None
+    managed_identity_name: str | None = None
 
     @property
     def alias(self):
@@ -63,17 +61,19 @@ def load_customers(directory=Path("config/customers")):
                     not set(c["models"]) <= {"qwen"} or
                     any(type(v) is not int or not 1 <= v <= 2147483647 for v in limits.values())):
                 raise ValueError()
-            identity = None
+            identity_name = None
             if "authentication" in c:
                 auth = c["authentication"]
-                if (set(auth) != {"type", "tenantId", "clientId"} or
+                if (set(auth) != {"type", "managedIdentityName"} or
                         auth["type"] != "entra-workload-identity"):
                     raise ValueError()
-                identity = (auth["tenantId"], auth["clientId"])
-                if (any(not isinstance(v, str) or str(UUID(v)) != v or not UUID(v).int for v in identity)
-                        or any(existing.identity == identity for existing in customers)):
+                identity_name = auth["managedIdentityName"]
+                if (not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{2,127}", identity_name) or
+                        any((other.managed_identity_name or "").lower() == identity_name.lower()
+                            for other in customers)):
                     raise ValueError()
-            customer = Customer(c["name"], c["enabled"], tuple(c["models"]), limits["rpm"], limits["tpm"], identity)
+            customer = Customer(c["name"], c["enabled"], tuple(c["models"]), limits["rpm"], limits["tpm"],
+                                identity_name)
             if customer.secret != c["secretName"]:
                 raise ValueError()
             customers.append(customer)

@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import yaml
 
-from pipelines.customers.onboard import Gateway, Vault, select_pod, tunnel
+from pipelines.customers.onboard import Gateway, Vault, main, resolve_identities, select_pod, tunnel
 from pipelines.customers.reconcile import Customer, OnboardingError, load_customers, reconcile
 
 
@@ -160,10 +160,10 @@ class CustomerTests(unittest.TestCase):
                 load_customers(root)
 
     def test_identity_registry(self):
-        customers = load_customers()
+        records = [{"name": "meal-api", "tenant": "tenant", "client": "client", "models": ["qwen"]}]
         with patch.object(Vault, "command", return_value="[]") as command:
             vault = Vault("test")
-            vault.publish_identities(customers)
+            vault.publish_identities(records)
             args = command.call_args.args
             value = args[args.index("--value") + 1]
             record, = json.loads(value)
@@ -173,7 +173,7 @@ class CustomerTests(unittest.TestCase):
             command.reset_mock()
             command.return_value = json.dumps({"attributes": {"enabled": True},
                 "tags": {"owner": "gateway-onboarding"}, "value": value})
-            vault.publish_identities(customers)
+            vault.publish_identities(records)
             command.assert_called_once_with("show", "--name", "litellm-workload-identities")
 
     def test_pipeline_separation(self):
@@ -186,6 +186,57 @@ class CustomerTests(unittest.TestCase):
         self.assertIn("refs/heads/main", pipeline["stages"][1]["condition"])
         self.assertIn("PullRequest", pipeline["stages"][1]["condition"])
         self.assertNotIn("AzureCLI@", str(pipeline["stages"][0]))
+
+
+class IdentityResolutionTests(unittest.TestCase):
+    def setUp(self):
+        scope = yaml.safe_load(Path("environments/dev/variables.yml").read_text())["variables"]
+        self.tenant = scope["identityTenantId"]
+        self.subscription = scope["identitySubscriptionId"]
+        self.group = scope["identityResourceGroup"]
+        self.customer = replace(MEAL, managed_identity_name="id-aks-ai-labs-dev-meal-api")
+        self.account = {"tenantId": self.tenant, "id": self.subscription}
+        self.resource = {"tenantId": self.tenant, "clientId": "11111111-2222-3333-4444-555555555555",
+                         "principalId": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                         "id": f"/subscriptions/{self.subscription}/resourceGroups/{self.group}/providers/"
+                               "Microsoft.ManagedIdentity/userAssignedIdentities/id-aks-ai-labs-dev-meal-api"}
+        self.lookup = self.enterContext(patch("pipelines.customers.onboard.azure_metadata"))
+
+    def test_recreation_refreshes_client_id(self):
+        for client in (self.resource["clientId"], "12345678-1111-2222-3333-123456789abc"):
+            self.lookup.side_effect = [self.account, dict(self.resource, clientId=client)]
+            records = resolve_identities([self.customer])
+            self.lookup.assert_called_with("identity", "show", "--subscription", self.subscription,
+                                            "--resource-group", self.group, "--name",
+                                            self.customer.managed_identity_name)
+            self.assertEqual(records, [{"name": "meal-api", "client": client, "tenant": self.tenant,
+                                        "models": ["qwen"]}])
+
+    def test_reject_account_or_identity_before_vault_access(self):
+        for account, item in [(dict(self.account, tenantId="other"), self.resource),
+                              (dict(self.account, id="other"), self.resource),
+                              (self.account, dict(self.resource, tenantId="other")),
+                              (self.account, dict(self.resource, id="other")),
+                              (self.account, dict(self.resource, clientId=None)),
+                              (self.account, OnboardingError("Identity missing"))]:
+            self.lookup.side_effect = [account, item]
+            with patch("sys.argv", ["onboard", "--apply", "--registry", "dev", "--vault",
+                                    "kv-gateway-0123456789"]), patch("pipelines.customers.onboard.Vault") as vault:
+                with self.assertRaises(OnboardingError):
+                    main()
+                vault.assert_not_called()
+
+    def test_duplicate_client_id(self):
+        other = replace(self.customer, name="other", managed_identity_name="id-other")
+        self.lookup.side_effect = [self.account, self.resource,
+                                   dict(self.resource, id=self.resource["id"].rsplit("/", 1)[0] + "/id-other")]
+        with self.assertRaisesRegex(OnboardingError, "duplicate client ID"):
+            resolve_identities([self.customer, other])
+
+    def test_disabled_workloads_need_no_lookup(self):
+        self.lookup.return_value = self.account
+        self.assertEqual(resolve_identities([replace(self.customer, enabled=False), MEAL]), [])
+        self.lookup.assert_called_once_with("account", "show")
 
 
 class AdapterTests(unittest.TestCase):

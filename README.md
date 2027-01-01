@@ -385,6 +385,17 @@ idtyp claim. It maps (tid, azp) to the onboarded customer, rejects unauthorized
 models and builds a new request to LiteLLM on loopback. Keep the existing
 onboarding tunnel to the pod on 4000 for administration.
 
+Set `authentication.managedIdentityName` to the Azure user-assigned managed
+identity resource name. During apply, sc-dev reads the active Azure account and
+resolves the name with `az identity show` in the subscription and resource
+group pinned in `environments/dev/variables.yml`. It needs read access to those
+managed identities. Both tenant checks and all enabled identity lookups must
+succeed before reconciliation. Only the resolved tenant and client IDs authorize
+workloads at runtime. Restrict who can recreate identities in this group.
+
+After a platform rebuild run customer onboarding again to refresh the mapping
+even if customer YAML is unchanged. Offline validation does not call Azure.
+
 Onboarding publishes enabled mappings to litellm-workload-identities after key
 reconciliation. Disable a customer through enabled=false before removing it so
 LiteLLM blocks the old key. Mapping changes propagate on CSI refresh. Keep

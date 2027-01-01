@@ -1,6 +1,9 @@
 variables:
   environmentName: dev
   serviceConnection: sc-dev
+  identityTenantId: "40bf7642-4a94-438c-bbc1-4e4feeaeda86"
+  identitySubscriptionId: "bf0f6779-86d2-467e-8226-10f92a8ad378"
+  identityResourceGroup: rg-ai-labs-dev
   registry: acrnipunailabsdev
   gitopsRepository: BahriNipun/ai-platform-infrastructure
   gitopsBranch: main
